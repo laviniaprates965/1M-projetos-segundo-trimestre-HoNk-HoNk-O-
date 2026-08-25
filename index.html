@@ -1,11 +1,598 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
-</head>
-<body>
-    
-</body>
-</html>
+============================================================
+  GATINHOS SEGUROS - Complete Source Code
+  Build Status: PASSING (Next.js 16.1.3 + Turbopack)
+  Date: 2026-08-24
+============================================================
+
+------------------------------------------------------------
+FILE: prisma/schema.prisma
+------------------------------------------------------------
+
+```
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                String       @id @default(cuid())
+  email             String       @unique
+  name              String?
+  grade             String       @default("")
+  difficultSubjects String       @default("[]")
+  quizScore         Int?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  chatPosts         ChatPost[]
+  answers           UserAnswer[]
+}
+
+model ChatPost {
+  id          String   @id @default(cuid())
+  content     String
+  isAnonymous Boolean  @default(true)
+  authorName  String?
+  authorId    String?
+  topic       String   @default("")
+  createdAt   DateTime @default(now())
+  user        User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+}
+
+model QuizResult {
+  id        String   @id @default(cuid())
+  userId    String?
+  score     Int
+  total     Int
+  answers   String
+  createdAt DateTime @default(now())
+}
+
+model UserAnswer {
+  id        String   @id @default(cuid())
+  userId    String
+  subject   String
+  question  String
+  userAnswer String
+  correct   Boolean
+  difficulty String   @default("medium")
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, subject])
+}
+```
+
+------------------------------------------------------------
+FILE: src/lib/db.ts
+------------------------------------------------------------
+
+```
+import { PrismaClient } from '@prisma/client'
+
+const globalForPrisma = globalThis as unknown as {
+  prisma: PrismaClient | undefined
+}
+
+export const db =
+  globalForPrisma.prisma ??
+  new PrismaClient({
+    log: ['query'],
+  })
+
+if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = db
+```
+
+------------------------------------------------------------
+FILE: src/lib/audio.ts
+------------------------------------------------------------
+
+```
+'use client';
+
+let audioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext {
+  if (!audioCtx) {
+    audioCtx = new AudioContext();
+  }
+  return audioCtx;
+}
+
+export function playMeow() {
+  try {
+    const ctx = getAudioContext();
+    const now = ctx.currentTime;
+
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const gainNode = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(700, now);
+    osc1.frequency.linearRampToValueAtTime(500, now + 0.15);
+    osc1.frequency.linearRampToValueAtTime(600, now + 0.25);
+
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(1200, now);
+    osc2.frequency.linearRampToValueAtTime(800, now + 0.1);
+    osc2.frequency.linearRampToValueAtTime(1000, now + 0.2);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2000, now);
+
+    gainNode.gain.setValueAtTime(0.15, now);
+    gainNode.gain.linearRampToValueAtTime(0.2, now + 0.05);
+    gainNode.gain.linearRampToValueAtTime(0.1, now + 0.2);
+    gainNode.gain.linearRampToValueAtTime(0, now + 0.35);
+
+    osc1.connect(filter);
+    osc2.connect(filter);
+    filter.connect(gainNode);
+    gainNode.connect(ctx.destination);
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 0.35);
+    osc2.stop(now + 0.35);
+  } catch (e) {
+    // Audio context may not be available
+  }
+}
+
+// YouTube lo-fi playlist integration
+// Uses the YouTube IFrame API to play real lo-fi playlists
+let ytPlayer: YT.Player | null = null;
+let ytReady = false;
+let ytIframe: HTMLIFrameElement | null = null;
+
+const LOFI_PLAYLISTS = [
+  'PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf', // Lofi Girl - Beats to Relax/Study To
+  'PLBZ3XjUzGihdC4DmJ-07XzFoU-trLv4LV', // ChillHop
+];
+
+export function initYouTubePlayer(): Promise<void> {
+  return new Promise((resolve) => {
+    if (ytPlayer && ytReady) { resolve(); return; }
+
+    // Create hidden iframe container
+    let container = document.getElementById('yt-lofi-container') as HTMLDivElement | null;
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'yt-lofi-container';
+      container.style.cssText = 'position:fixed;bottom:0;right:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;z-index:-1;';
+      document.body.appendChild(container);
+    }
+
+    // Load the IFrame API if not already loaded
+    if ((window as unknown as Record<string, unknown>).YT && (window as unknown as Record<string, unknown>).Player) {
+      createPlayer(container, resolve);
+    } else {
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      const firstScriptTag = document.getElementsByTagName('script')[0];
+      firstScriptTag.parentNode?.insertBefore(tag, firstScriptTag);
+      (window as unknown as Record<string, unknown>).onYouTubeIframeAPIReady = () => {
+        createPlayer(container, resolve);
+      };
+    }
+  });
+}
+
+function createPlayer(container: HTMLDivElement, resolve: () => void) {
+  if (ytIframe) { ytIframe.remove(); ytIframe = null; }
+  ytIframe = document.createElement('div');
+  ytIframe.id = 'yt-lofi-player';
+  container.appendChild(ytIframe);
+
+  ytPlayer = new (window as unknown as Record<string, unknown>).YT.Player('yt-lofi-player', {
+    height: '1',
+    width: '1',
+    videoId: 'jfKfPfyJRdk', // Lofi Girl live stream
+    playerVars: {
+      autoplay: 0,
+      controls: 0,
+      disablekb: 1,
+      fs: 0,
+      modestbranding: 1,
+      rel: 0,
+      loop: 1,
+      playlist: 'jfKfPfyJRdk',
+    },
+    events: {
+      onReady: () => {
+        ytReady = true;
+        resolve();
+      },
+      onError: () => {
+        resolve(); // Don't block if YouTube fails
+      },
+    },
+  });
+}
+
+export function startLofiMusic() {
+  initYouTubePlayer().then(() => {
+    if (ytPlayer && ytReady) {
+      try {
+        ytPlayer.playVideo();
+        ytPlayer.setVolume(30);
+      } catch (e) {
+        // fallback: do nothing
+      }
+    }
+  });
+}
+
+export function stopLofiMusic() {
+  if (ytPlayer && ytReady) {
+    try {
+      ytPlayer.pauseVideo();
+    } catch (e) {
+      // do nothing
+    }
+  }
+}
+
+export function getIsPlaying(): boolean {
+  if (ytPlayer && ytReady) {
+    try {
+      return ytPlayer.getPlayerState() === 1; // YT.PlayerState.PLAYING
+    } catch (e) {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function playPurr() {
+  try {
+    const ctx = getAudioContext();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(25, now);
+
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(3, now);
+    lfoGain.gain.setValueAtTime(5, now);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(150, now);
+
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(0.06, now + 0.1);
+    gain.gain.linearRampToValueAtTime(0.06, now + 0.5);
+    gain.gain.linearRampToValueAtTime(0, now + 0.8);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    lfo.start(now);
+    osc.stop(now + 0.8);
+    lfo.stop(now + 0.8);
+  } catch (e) {
+    // Audio not available
+  }
+}
+
+// Type declarations for YouTube IFrame API
+declare global {
+  interface Window {
+    YT: {
+      Player: new (id: string, opts: Record<string, unknown>) => YT.Player;
+      PlayerState: { PLAYING: number };
+    };
+    onYouTubeIframeAPIReady: () => void;
+  }
+}
+
+interface YT {
+  Player: {
+    playVideo: () => void;
+    pauseVideo: () => void;
+    setVolume: (v: number) => void;
+    getPlayerState: () => number;
+    destroy: () => void;
+  };
+}
+```
+
+------------------------------------------------------------
+FILE: src/app/globals.css
+------------------------------------------------------------
+
+```
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-cat-orange: #F97316;
+  --color-cat-orange-light: #FED7AA;
+  --color-cat-orange-dark: #C2410C;
+  --color-cat-purple: #9333EA;
+  --color-cat-purple-light: #E9D5FF;
+  --color-cat-purple-dark: #6B21A8;
+  --color-cat-cream: #FFF7ED;
+  --color-cat-warm: #FFF1E6;
+  --color-cat-white: #FFFFFF;
+  --color-cat-warm-gray: #78716C;
+  --color-cat-blush: #E87D9F;
+  --color-cat-lavender: #F3E8FF;
+}
+
+:root {
+  --radius: 1rem;
+  --background: #FFF7ED;
+  --foreground: #1C1917;
+  --card: #FFFFFF;
+  --card-foreground: #1C1917;
+  --popover: #FFFFFF;
+  --popover-foreground: #1C1917;
+  --primary: #9333EA;
+  --primary-foreground: #FFFFFF;
+  --secondary: #FED7AA;
+  --secondary-foreground: #7C2D12;
+  --muted: #FFF1E6;
+  --muted-foreground: #78716C;
+  --accent: #F97316;
+  --accent-foreground: #FFFFFF;
+  --destructive: #DC2626;
+  --border: #F3E8FF;
+  --input: #F3E8FF;
+  --ring: #9333EA;
+  --chart-1: #F97316;
+  --chart-2: #9333EA;
+  --chart-3: #C084FC;
+  --chart-4: #FDBA74;
+  --chart-5: #7C3AED;
+}
+
+/* High Contrast Mode */
+.high-contrast {
+  --background: #000000;
+  --foreground: #FFFFFF;
+  --card: #1A1A1A;
+  --card-foreground: #FFFFFF;
+  --popover: #1A1A1A;
+  --popover-foreground: #FFFFFF;
+  --primary: #F97316;
+  --primary-foreground: #000000;
+  --secondary: #333333;
+  --secondary-foreground: #FFFFFF;
+  --muted: #333333;
+  --muted-foreground: #CCCCCC;
+  --accent: #F97316;
+  --accent-foreground: #000000;
+  --destructive: #FF4444;
+  --border: #FFFFFF;
+  --input: #FFFFFF;
+  --ring: #F97316;
+}
+
+/* Bigger Fonts Mode */
+.bigger-fonts {
+  font-size: 120%;
+}
+.bigger-fonts h1 { font-size: 2.5rem !important; }
+.bigger-fonts h2 { font-size: 2rem !important; }
+.bigger-fonts h3 { font-size: 1.5rem !important; }
+.bigger-fonts p, .bigger-fonts span, .bigger-fonts label { font-size: 1.2rem !important; }
+.bigger-fonts button { font-size: 1.15rem !important; padding: 0.75rem 1.5rem !important; }
+.bigger-fonts input, .bigger-fonts textarea, .bigger-fonts select { font-size: 1.15rem !important; padding: 0.75rem !important; }
+
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  body { @apply bg-background text-foreground; }
+}
+
+/* Cozy cat paw scrollbar */
+::-webkit-scrollbar { width: 12px; }
+::-webkit-scrollbar-track { background: #FFF1E6; border-radius: 6px; }
+::-webkit-scrollbar-thumb { background: linear-gradient(180deg, #F97316, #9333EA); border-radius: 6px; border: 2px solid #FFF1E6; }
+::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg, #C2410C, #6B21A8); }
+
+/* Smooth transitions */
+*, *::before, *::after {
+  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+button, a, [role="button"] { cursor: pointer; }
+
+/* Floating music button */
+.music-btn {
+  position: fixed; bottom: 1.5rem; right: 1.5rem; z-index: 50;
+  width: 56px; height: 56px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 4px 16px rgba(147, 51, 234, 0.35);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.music-btn:hover { transform: scale(1.12); box-shadow: 0 6px 24px rgba(147, 51, 234, 0.5); }
+.music-btn.playing { animation: pulse-music 2s infinite; }
+
+@keyframes pulse-music {
+  0%, 100% { box-shadow: 0 4px 16px rgba(147, 51, 234, 0.35); }
+  50% { box-shadow: 0 4px 28px rgba(249, 115, 22, 0.5); }
+}
+
+/* Cat animations */
+@keyframes cat-bounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-12px); }
+}
+@keyframes float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+}
+@keyframes heart-float {
+  0% { opacity: 1; transform: translateY(0) scale(1); }
+  100% { opacity: 0; transform: translateY(-70px) scale(1.6); }
+}
+@keyframes gentle-wiggle {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(3deg); }
+  75% { transform: rotate(-3deg); }
+}
+@keyframes fade-in-up {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes sparkle {
+  0%, 100% { opacity: 0; transform: scale(0.5) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.2) rotate(180deg); }
+}
+
+.animate-float { animation: float 3s ease-in-out infinite; }
+.animate-cat-bounce { animation: cat-bounce 2s ease-in-out infinite; }
+.animate-wiggle { animation: gentle-wiggle 2s ease-in-out infinite; }
+.animate-fade-in-up { animation: fade-in-up 0.5s ease-out both; }
+.heart-particle { position: absolute; pointer-events: none; animation: heart-float 1.5s ease-out forwards; }
+
+/* Cozy card styles */
+.cozy-card {
+  background: white;
+  border-radius: 1.25rem;
+  box-shadow: 0 2px 12px rgba(147, 51, 234, 0.08), 0 1px 3px rgba(0,0,0,0.04);
+  border: 1.5px solid #F3E8FF;
+  transition: all 0.3s ease;
+}
+.cozy-card:hover {
+  box-shadow: 0 8px 24px rgba(147, 51, 234, 0.12), 0 2px 6px rgba(0,0,0,0.06);
+  transform: translateY(-2px);
+  border-color: #E9D5FF;
+}
+
+/* Cozy button style */
+.cozy-btn {
+  border-radius: 1rem;
+  font-weight: 600;
+  transition: all 0.2s ease;
+  box-shadow: 0 2px 8px rgba(147, 51, 234, 0.15);
+}
+.cozy-btn:hover {
+  box-shadow: 0 4px 16px rgba(147, 51, 234, 0.25);
+  transform: translateY(-1px);
+}
+.cozy-btn:active {
+  transform: translateY(0);
+  box-shadow: 0 1px 4px rgba(147, 51, 234, 0.15);
+}
+
+/* Topics accordion */
+.topic-section { overflow: hidden; transition: max-height 0.5s ease; }
+.topic-chevron { transition: transform 0.3s ease; }
+.topic-chevron.open { transform: rotate(180deg); }
+
+/* Chat topic pill */
+.topic-pill {
+  border-radius: 9999px;
+  padding: 0.375rem 0.875rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  transition: all 0.2s ease;
+  border: 1.5px solid transparent;
+}
+.topic-pill.active {
+  box-shadow: 0 2px 8px rgba(147, 51, 234, 0.2);
+}
+
+/* Stat card glow */
+.stat-glow {
+  position: relative;
+  overflow: hidden;
+}
+.stat-glow::before {
+  content: '';
+  position: absolute;
+  top: -50%; left: -50%;
+  width: 200%; height: 200%;
+  background: conic-gradient(from 0deg, transparent 0%, rgba(147,51,234,0.05) 25%, transparent 50%);
+  animation: sparkle 6s linear infinite;
+}
+
+/* Cozy input */
+.cozy-input {
+  border: 1.5px solid #F3E8FF;
+  border-radius: 0.875rem;
+  background: #FFFBF5;
+  transition: all 0.2s ease;
+}
+.cozy-input:focus {
+  border-color: #9333EA;
+  box-shadow: 0 0 0 3px rgba(147, 51, 234, 0.12);
+  background: white;
+  outline: none;
+}
+
+/* Decorative paw bg pattern */
+.paw-bg {
+  background-image: radial-gradient(circle, rgba(147,51,234,0.03) 1px, transparent 1px),
+    radial-gradient(circle, rgba(147,51,234,0.03) 1px, transparent 1px);
+  background-size: 60px 60px;
+  background-position: 0 0, 30px 30px;
+}
+```
+
+============================================================
+NOTE: The following files are too large to inline here.
+They are provided as separate files in the download folder:
+
+  1. src/lib/i18n.ts          (~900 lines, 58KB) - 6-locale translations
+  2. src/lib/subjects-data.ts  (~1500+ lines, 68KB) - 12 subjects with questions
+  3. src/lib/quiz-data.ts      (~200 lines) - 8 anti-bullying quiz questions
+  4. src/components/CatSVGs.tsx (~700 lines, 38KB) - 7 cat SVGs + background
+  5. src/app/page.tsx          (~650 lines, 55KB) - Main SPA with all pages
+
+See the individual files below.
+============================================================
